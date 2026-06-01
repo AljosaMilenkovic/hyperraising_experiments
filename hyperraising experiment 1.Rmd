@@ -1,0 +1,264 @@
+---
+title: "Serbian Hyperraising Experiment 1"
+author: "Anonymous"
+date: "2025-11-08"
+output: html_document
+---
+
+```{r, tidy=TRUE}
+library(dplyr)
+library(tidyr) # for data manipulation
+library(ggplot2)
+library(ggpubr) # for visualization
+library(ordinal) # for ordinal regression analysis
+library(purrr)
+
+hyperraising_data <- read.csv("raw data.csv")
+
+############################ DATA CLEANUP
+
+#filters out participants with missing data points
+hyperraising_data <- hyperraising_data %>%
+  filter(!hyr_baseline == "") %>%
+  filter(!cr_baseline == "") %>%
+  filter(!hyr_island == "") %>%
+  filter(!cr_island == "") %>%
+  filter(!hyr_a_minimality == "") %>%
+  filter(!Q588 == "")
+
+#deletes unnecessary rows
+hyperraising_data <- hyperraising_data[-2, ]
+hyperraising_data <- hyperraising_data[-1, ]
+
+#adds participant id
+hyperraising_data$participant <- row_number(hyperraising_data)
+
+#filters out fillers and unnecessary information
+hyperraising_data <- hyperraising_data %>%
+  dplyr::select(participant,age, residence, birth.place, hyr_baseline,
+         cr_baseline, hyr_island, cr_island, hyr_a_minimality, Q588)
+
+#replaces ratings in Serbian with numeric values
+hyperraising_data <- hyperraising_data %>%
+  mutate_all(~ ifelse(. == "skoro neprihvatljivo", 2, .))
+hyperraising_data <- hyperraising_data %>%
+  mutate_all(~ ifelse(. == "neprihvatljivo", 1, .))
+hyperraising_data <- hyperraising_data %>%
+  mutate_all(~ ifelse(. == "neutralno", 3, .))
+hyperraising_data <- hyperraising_data %>%
+  mutate_all(~ ifelse(. == "skoro prihvatljivo", 4, .))
+hyperraising_data <- hyperraising_data %>%
+  mutate_all(~ ifelse(. == "prihvatljivo", 5, .))
+
+#reorganizes the data such that all questions occur in a single column
+hyperraising_data <- hyperraising_data %>%
+  gather(key = "question", value = "rating", hyr_baseline, cr_baseline, hyr_island, cr_island, hyr_a_minimality, Q588)
+
+# adds new variables based on "question": "construction" and "condition"
+hyperraising_data <- hyperraising_data %>%
+  mutate(construction = ifelse(grepl("hyr", question), "hyperraising", "copy_raising")) %>%
+  mutate(condition = ifelse(grepl("baseline", question), "no viol.", ifelse(grepl("island", question), "island-viol.", "A-min-viol.")))
+
+# orders levels for Condition
+hyperraising_data$condition <- factor(hyperraising_data$condition,
+                                      levels = c("no viol.", "island-viol.", "A-min-viol."))
+
+# removes the "question" variable (unnecessary)
+hyperraising_data <- hyperraising_data[ ,-5]
+
+hyperraising_data$rating <- as.numeric(hyperraising_data$rating)
+
+
+################################ WHOLE COHORT ANALYSIS
+
+# stacked bar plot with percentages of responses
+hyperraising_data_sum <- hyperraising_data %>%
+  group_by(condition,construction,rating) %>%
+  summarise(count = n()) %>%
+  mutate(percentage = count / sum(count) * 100)
+
+score_labels <- c("5" = "Acceptable", 
+                  "4" = "Almost Acc.", 
+                  "3" = "Neutral", 
+                  "2" = "Almost Unacc.", 
+                  "1" = "Unacceptable")
+
+hyperraising_data_sum %>%
+  ggplot(aes(x = condition,
+             y = percentage, 
+             fill = factor(rating, levels = 5:1))) +
+  geom_bar(stat = "identity", color = "black") +
+  facet_wrap(~factor(construction,
+                     levels = c("hyperraising", "copy_raising"),
+                     labels = c("Hyperraising", "Copy Raising"))) +
+  labs(x = "Condition", y = "Percentage of responses", fill = "Rating") +
+  scale_fill_manual(values = c("darkgreen", "green", "yellow", "orange", "red"), labels = score_labels) +
+  theme_bw(base_size = 14) +
+  theme(axis.text.y = element_text(size = 14),
+        axis.title.y = element_text(size = 14),
+        axis.text.x = element_text(size=14, angle = 45, hjust = 1),
+        axis.title.x = element_text(size=14),
+        strip.text = element_text(size = 14)) -> percentages_all_participants
+
+percentages_all_participants
+
+#saves the plot
+ggsave("percentage of responses for all participants experiment 1.png", 
+       percentages_all_participants, 
+       dpi = 600, height = 6, width = 7)
+
+
+# bar plot with mean values (all participants together)
+mean_ratings <- hyperraising_data %>%
+  group_by(condition, construction) %>%
+  summarise(mean_rating = mean(rating),
+            stdev_rating = sd(rating),
+            count = n(),
+            se = stdev_rating / sqrt(count),
+            .groups = "drop")
+
+mean_ratings <- mean_ratings %>%
+  mutate(construction = factor(construction, levels = c("hyperraising", "copy_raising")))
+
+pairwise_comparisons <- compare_means(rating ~ construction, 
+                                data = hyperraising_data,
+                                method = "wilcox.test",
+                                paired = TRUE,
+                                group.by = "condition")
+
+pairwise_comparisons <- pairwise_comparisons %>%
+  mutate(group1 = recode(group1, "hyperraising" = "Hyperraising", "copy_raising" = "Copy Raising"),
+         group2 = recode(group2, "hyperraising" = "Hyperraising", "copy_raising" = "Copy Raising"),
+         comparison = map2(group1, group2, ~ c(.x, .y))) %>%
+  mutate(y.position = mean_ratings %>%
+           group_by(condition) %>%
+           summarise(max_height = max(mean_rating + se)-1) %>%
+           pull(max_height) + 0.2) %>%
+  mutate(p.signif = case_when(p < 0.001 ~ "***",
+                              p < 0.01 ~ "**",
+                              p < 0.05 ~ "*"))
+
+#plot with means that actually works
+mean_ratings %>%
+  ggplot(aes(x = factor(construction,
+                        levels = c("hyperraising", "copy_raising"),
+                        labels = c("Hyperraising", "Copy Raising")),
+             y = mean_rating - 1, 
+             fill = factor(construction,
+                           levels = c("hyperraising", "copy_raising"),
+                           labels = c("Hyperraising", "Copy Raising")))) +
+  geom_bar(stat = "identity", position = "dodge", color = "black", width = .5) +
+  geom_errorbar(aes(ymin = (mean_rating - se) - 1, # Adjust error bars
+                    ymax = (mean_rating + se) - 1),
+                width = .3) +
+  scale_fill_grey(start = .5, end = .9) +
+  facet_wrap(~factor(condition, 
+                     levels = c("no viol.", "island-viol.", "A-min-viol."),
+                     labels = c("Baseline (No Violation)", "Island Violation", "A-minimality Violation"))) +
+  coord_cartesian(ylim = c(0, 4)) + 
+  labs(x = "", y = "Mean Rating", fill = "Construction") +
+  theme_bw(base_size = 14) +
+  theme(axis.title.x = element_blank(),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        legend.position = "bottom",
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 14),
+        axis.text.y = element_text(size = 14),
+        axis.title.y = element_text(size = 14),
+        strip.text = element_text(size = 14)) +
+  scale_y_continuous(breaks = 0:4, labels = function(x) x + 1) -> plot_mean_ratings
+
+#adds pairwise comparisons
+plot_mean_ratings <- plot_mean_ratings +
+  stat_pvalue_manual(data = pairwise_comparisons, 
+                     label = "p.signif",
+                     inherit.aes = FALSE,
+                     size = 5)
+
+plot_mean_ratings
+
+ggsave("plot mean ratings experiment 1.png", plot_mean_ratings, dpi = 600, height = 6, width = 7)
+
+
+
+################################ SUBPOPULATION ANALYSIS (RAISERS VS. NON-RAISERS)
+
+hyperraising_data <- hyperraising_data %>%
+  group_by(participant) %>%
+  mutate(raiser_status = ifelse(all(rating[condition == "no viol." & construction %in% c("hyperraising", "copy_raising")] >= 4), "raiser","nonraiser")) %>%
+  ungroup()
+
+#creates stacked bar plot
+hyperraising_data_subpopulation <- hyperraising_data %>%
+  group_by(condition,construction,rating,raiser_status) %>%
+  summarise(count = n()) %>%
+  group_by(condition, construction, raiser_status) %>%
+  mutate(total = sum(count),percentage = count / total * 100)
+score_labels_combined <- c("5" = "Accept.", "4" = "Alm.Acc.", "3" = "Neutr.", "2" = "Alm.Unacc.", "1" = "Unaccept.")
+hyperraising_data_subpopulation$construction <- factor(hyperraising_data_subpopulation$construction,
+                                           levels = c("hyperraising", "copy_raising"),
+                                           labels = c("Hyperraising", "Copy Raising"))
+
+hyperraising_data_subpopulation$raiser_status <- factor(hyperraising_data_subpopulation$raiser_status,
+                                        levels = c("raiser", "nonraiser"),
+                                        labels = c("Raisers", "Non-raisers"))
+                                                   
+hyperraising_data_subpopulation %>%
+  ggplot(aes(x = factor(condition),
+             y = percentage, 
+             fill = factor(rating, levels = 5:1))) +
+  geom_bar(stat = "identity", color = "black") +
+  facet_grid(raiser_status ~ construction) +
+  labs(x = "Condition", y = "Percentage of responses", fill = "Rating") +
+  scale_fill_manual(values = c("darkgreen", "green", "yellow", "orange", "red"), labels = score_labels_combined) +
+  theme_bw(base_size = 14) +
+  theme(axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 12),
+        axis.text.x = element_text(size=12, angle = 45, hjust = 1),
+        axis.title.x = element_text(size=12),
+        strip.text = element_text(size = 14)) -> subpopulation_plot
+
+subpopulation_plot
+
+#saves the plot
+ggsave("subpopulation plot experiment 1.png", subpopulation_plot, dpi = 600, width = 7, height = 6)
+
+#raisers
+hyperraising_data_raisers <- hyperraising_data %>%
+  filter(raiser_status == "raiser")
+
+model_raisers <- clmm(as.factor(rating) ~ condition*construction + (1 | participant), data = hyperraising_data_raisers)
+summary(model_raisers)
+
+# raisers vs. non-raisers: demographic differences
+
+hyperraising_data %>%
+  filter(condition == "no viol." & construction == "hyperraising") %>%
+  filter(!as.numeric(age) > 100) %>%
+  ggplot(aes(x = factor(raiser_status,
+                        levels = c("raiser", "nonraiser"),
+                        labels = c("Raisers", "Non-raisers")),
+             y = as.numeric(age))) +
+  geom_jitter(width = 0.08, alpha = 0.5, size = 0.8, color = "black") +
+  geom_violin(alpha = 0.3, fill = "lightgray", color = "black", trim = FALSE) +
+  geom_boxplot(width = 0.15, outlier.shape = NA,  
+               fill = "white", alpha = 0.7, notch = TRUE) +
+  theme_bw(base_size = 14) +
+  labs(x = "Raiser Status", y = "Age") -> plot_age
+
+plot_age
+
+ggsave("age violin plot.png", plot_age, dpi = 600, height = 6, width = 7)
+
+wilcox.test(as.numeric(age) ~ raiser_status, 
+            data = hyperraising_data,
+            exact = FALSE)
+
+# N speakers who accept baseline hyperraising
+hyperraising_data %>%
+  filter(condition == "no viol." & construction == "hyperraising") %>%
+  filter(rating == 5 | rating == 4) -> n_raisers
+n_raisers <- length(unique(n_raisers$participant)) # 531 speakers accept baseline hyperraising
+n_raisers / length(unique(hyperraising_data$participant))
+```

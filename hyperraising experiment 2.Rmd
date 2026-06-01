@@ -1,0 +1,250 @@
+---
+title: "Serbian hyperraising Experiment 2"
+author: "Anonymous"
+date: "2025-11-09"
+output: html_document
+---
+
+
+```{r, tidy=TRUE}
+library(dplyr)
+library(tidyr) # for data manipulation
+library(ggplot2)
+library(ggpubr) # for visualization
+library(ordinal) # for ordinal regression analysis
+library(purrr) # functional iteration
+
+prolepsis_data <- read.csv("raw data ex2.csv")
+
+############################ DATA CLEANUP
+
+#filters out participants with missing data points
+prolepsis_data <- prolepsis_data %>%
+  filter(!hyr_baseline == "") %>%
+  filter(!prolepsis_baseline == "") %>%
+  filter(!hyr_island == "") %>%
+  filter(!prolepsis_island == "") %>%
+  filter(!hyr_a_minimality == "") %>%
+  filter(!prolepsis_a_min == "")
+
+#deletes unnecessary rows
+prolepsis_data <- prolepsis_data[-2, ]
+prolepsis_data <- prolepsis_data[-1, ]
+
+#adds participant id
+prolepsis_data$participant <- row_number(prolepsis_data)
+
+#filters out fillers and unnecessary information
+prolepsis_data <- prolepsis_data[, c(12:14,16:21,35)]
+
+#replaces ratings in Serbian with numeric values
+prolepsis_data <- prolepsis_data %>%
+  mutate_all(~ ifelse(. == "skoro neprihvatljivo", 2, .))
+prolepsis_data <- prolepsis_data %>%
+  mutate_all(~ ifelse(. == "neprihvatljivo", 1, .))
+prolepsis_data <- prolepsis_data %>%
+  mutate_all(~ ifelse(. == "neutralno", 3, .))
+prolepsis_data <- prolepsis_data %>%
+  mutate_all(~ ifelse(. == "skoro prihvatljivo", 4, .))
+prolepsis_data <- prolepsis_data %>%
+  mutate_all(~ ifelse(. == "prihvatljivo", 5, .))
+
+#reorganizes the data such that all questions occur in a single column
+prolepsis_data <- prolepsis_data %>%
+  gather(key = "question", value = "rating", hyr_baseline, prolepsis_baseline, hyr_island, prolepsis_island, hyr_a_minimality, prolepsis_a_min)
+
+#adds new variables based on "question": "construction" and "condition"
+prolepsis_data <- prolepsis_data %>%
+  mutate(construction = ifelse(grepl("hyr", question), "hyperraising", "prolepsis")) %>%
+  mutate(condition = ifelse(grepl("baseline", question), "no viol.", 
+                            ifelse(grepl("island", question), "island-viol.", "A-min-viol.")))
+
+# orders levels for Condition
+prolepsis_data$condition <- factor(prolepsis_data$condition,
+                                      levels = c("no viol.", "island-viol.", "A-min-viol."))
+
+#removes the "question" variable (unnecessary)
+prolepsis_data <- prolepsis_data[ ,-5]
+
+prolepsis_data$rating <- as.numeric(prolepsis_data$rating)
+
+################################ WHOLE COHORT ANALYSIS
+
+#creates stacked bar plot
+prolepsis_data_sum <- prolepsis_data %>%
+  group_by(condition,construction,rating) %>%
+  summarise(count = n()) %>%
+  mutate(percentage = count / sum(count) * 100)
+
+score_labels <- c("5" = "Acceptable", 
+                  "4" = "Almost Acc.", 
+                  "3" = "Neutral", 
+                  "2" = "Almost Unacc.", 
+                  "1" = "Unacceptable")
+
+prolepsis_data_sum %>%
+  ggplot(aes(x = condition, y = percentage, fill = factor(rating, levels = 5:1))) +
+  geom_bar(stat = "identity", color = "black") +
+  facet_wrap(~factor(construction,
+                     levels = c("hyperraising", "prolepsis"),
+                     labels = c("Hyperraising", "Prolepsis"))) +
+  labs(x = "Condition", y = "Percentage of responses", fill = "Rating") +
+  scale_fill_manual(values = c("darkgreen", "green", "yellow", "orange", "red"), labels = score_labels) +
+  theme_bw(base_size = 14) +
+  theme(axis.text.y = element_text(size = 14),
+        axis.title.y = element_text(size = 14),
+        axis.text.x = element_text(size=14, angle = 45, hjust = 1),
+        axis.title.x = element_text(size=14),
+        strip.text = element_text(size = 14)) -> percentages_all_participants
+
+percentages_all_participants
+
+#saves the plot
+ggsave("percentage of responses for all participants experiment 2.png", 
+       percentages_all_participants, 
+       dpi = 600, height = 6, width = 7)
+
+#bar plot for mean ratings
+mean_ratings <- prolepsis_data %>%
+  group_by(condition, construction) %>%
+  summarise(mean_rating = mean(rating),
+            stdev_rating = sd(rating),
+            count = n(),
+            se = stdev_rating / sqrt(count),
+            .groups = "drop")
+
+mean_ratings <- mean_ratings %>%
+  mutate(construction = factor(construction, levels = c("hyperraising", "prolepsis")))
+
+comparisons <- compare_means(rating ~ construction, 
+                                data = prolepsis_data,
+                                method = "wilcox.test",
+                                paired = TRUE,
+                                group.by = "condition")
+
+comparisons <- comparisons %>%
+  mutate(group1 = recode(group1, "hyperraising" = "Hyperraising", "prolepsis" = "Prolepsis"),
+         group2 = recode(group2, "hyperraising" = "Hyperraising", "prolepsis" = "Prolepsis"),
+         comparison = map2(group1, group2, ~ c(.x, .y))) %>%
+  mutate(y.position = mean_ratings %>%
+           group_by(condition) %>%
+           summarise(max_height = max(mean_rating + se)-1) %>%
+           pull(max_height) + 0.2) %>%
+  mutate(p.signif = case_when(p < 0.001 ~ "***",
+                              p < 0.01 ~ "**",
+                              p < 0.05 ~ "*"))
+
+#plot with means that actually works
+mean_ratings %>%
+  ggplot(aes(x = factor(construction,
+                        levels = c("hyperraising", "prolepsis"),
+                        labels = c("Hyperraising", "Prolepsis")),
+             y = mean_rating - 1, # Adjust data to start bars from 1
+             fill = factor(construction,
+                           levels = c("hyperraising", "prolepsis"),
+                           labels = c("Hyperraising", "Prolepsis")))) +
+  geom_bar(stat = "identity", position = "dodge", color = "black", width = .5) +
+  geom_errorbar(aes(ymin = (mean_rating - se) - 1, # Adjust error bars
+                    ymax = (mean_rating + se) - 1),
+                width = .2) +
+  scale_fill_grey(start = .5, end = .9) +
+  facet_wrap(~factor(condition, 
+                     levels = c("no viol.", "island-viol.", "A-min-viol."),
+                     labels = c("Baseline (No Violation)", "Island Violation", "A-minimality Violation"))) +
+  coord_cartesian(ylim = c(0, 4)) + # Adjust ylim to match the transformed data range
+  labs(x = "", y = "Mean Rating", fill = "Construction") +
+  theme_bw(base_size = 14) +
+  theme(axis.title.x = element_blank(),
+        axis.text.x = element_blank(),
+        axis.ticks.x = element_blank(),
+        legend.position = "bottom",
+        legend.text = element_text(size = 14),
+        legend.title = element_text(size = 14),
+        axis.text.y = element_text(size = 14),
+        axis.title.y = element_text(size = 14),
+        strip.text = element_text(size = 14)) +
+  scale_y_continuous(breaks = 0:4, labels = function(x) x + 1) -> plot_mean_ratings
+
+#adds pairwise comparisons
+plot_mean_ratings <- plot_mean_ratings +
+  stat_pvalue_manual(data = comparisons, 
+                     label = "p.signif",
+                     inherit.aes = FALSE,
+                     size = 5)
+
+plot_mean_ratings
+
+ggsave("plot means experiment 2.png", plot_mean_ratings, dpi = 600, width = 7, height = 6)
+
+
+
+########## SUBPOPULATION ANALYSIS (RAISERS VS. NON-RAISERS)
+
+prolepsis_data <- prolepsis_data %>%
+  group_by(participant) %>%
+  mutate(raiser_status = ifelse(all(rating[condition == "no viol." & construction %in% c("hyperraising", "prolepsis")] >= 4), "raiser",
+                         "nonraiser")) %>%
+  ungroup()
+
+# Excursus: overall number of participants who rated baseline hyperraising ''almost acceptable'' or higher
+hr_baseline <- prolepsis_data %>%
+  filter(construction == "hyperraising") %>%
+  filter(condition == "no viol.") %>%
+  filter(rating >= 4)
+
+# number of participants who accept hyperraising
+length(unique(hr_baseline$participant))
+
+# proportion of participants who accept hyperraising
+length(unique(hr_baseline$participant)) / length(unique(prolepsis_data$participant))
+
+# stacked bar plot with raisers and non-raisers separately
+prolepsis_data_sum_new <- prolepsis_data %>%
+  group_by(condition,construction,rating,raiser_status) %>%
+  summarise(count = n()) %>%
+  group_by(condition, construction, raiser_status) %>%
+  mutate(total = sum(count),percentage = count / total * 100)
+
+score_labels_combined <- c("5" = "Accept.", "4" = "Alm.Acc.", "3" = "Neutr.", "2" = "Alm.Unacc.", "1" = "Unaccept.")
+
+prolepsis_data_sum_new$construction <- factor(prolepsis_data_sum_new$construction,
+                                              levels = c("hyperraising", "prolepsis"),
+                                              labels = c("Hyperraising", "Prolepsis"))
+
+prolepsis_data_sum_new$raiser <- factor(prolepsis_data_sum_new$raiser_status,
+                                        levels = c("raiser", "nonraiser"),
+                                        labels = c("Raisers", "Non-raisers"))
+
+prolepsis_data_sum_new %>%
+  ggplot(aes(x = factor(condition),
+             y = percentage, 
+             fill = factor(rating, levels = 5:1))) +
+  geom_bar(stat = "identity", color = "black") +
+  facet_grid(raiser ~ construction) +
+  labs(x = "Condition", y = "Proportion of responses", fill = "Rating") +
+  scale_fill_manual(values = c("darkgreen", "green", "yellow", "orange", "red"), labels = score_labels_combined) +
+  theme_bw(base_size = 14) +
+  theme(axis.text.y = element_text(size = 12),
+        axis.title.y = element_text(size = 12),
+        axis.text.x = element_text(size=12, angle = 45, hjust = 1),
+        axis.title.x = element_text(size=12),
+        strip.text = element_text(size = 14)) -> subpopulation_plot_prolepsis
+
+subpopulation_plot_prolepsis
+
+#saves the plot
+ggsave("subpopulation plot experiment 2.png", subpopulation_plot_prolepsis, dpi = 600, width = 7, height = 6)
+
+
+# regression analysis (raisers only)
+# filter out non-raisers
+prolepsis_data_raisers <- prolepsis_data %>%
+  filter(raiser_status == "raiser")
+
+# set the reference level for construction to prolepsis
+prolepsis_data_raisers$construction <- factor(prolepsis_data_raisers$construction, levels = c("prolepsis", "hyperraising"))
+
+model_raisers <- clmm(as.factor(rating) ~ condition*construction + (1 | participant), data = prolepsis_data_raisers)
+summary(model_raisers)
+
+```
